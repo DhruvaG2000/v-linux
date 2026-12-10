@@ -624,6 +624,10 @@ char *dso__get_filename(struct dso *dso, const char *root_dir, bool *decomp,
 
 		free(name);
 		name = new_name;
+
+		/* As above and in dso__load(): opening a FIFO here would block. */
+		if (!is_regular_file(name))
+			goto out;
 	}
 
 	if (dso__needs_decompress(dso)) {
