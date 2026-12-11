@@ -2257,6 +2257,34 @@ int dso__read_build_id(struct dso *dso)
 	return ret;
 }
 
+/*
+ * Like symsrc__init(), refuse a file built from other code than the DSO.
+ * Unlike it, keep a file without a build-id: there is nothing to compare.
+ */
+static bool dso__is_debuginfo_file(struct dso *dso, const char *path)
+{
+	const struct build_id *dso_bid = dso__bid(dso), *longer;
+	struct build_id bid = { .size = 0, };
+	size_t len;
+
+	if (!filename__has_section(path, ".debug_info") &&
+	    !filename__has_section(path, ".zdebug_info"))
+		return false;
+
+	if (!dso__has_build_id(dso) || symbol_conf.ignore_vmlinux_buildid ||
+	    filename__read_build_id(path, &bid) <= 0)
+		return true;
+
+	/* Either side may keep the zero padding of the ELF note to 4 bytes. */
+	len = min(bid.size, dso_bid->size);
+	longer = bid.size > dso_bid->size ? &bid : dso_bid;
+	if (bid.size != dso_bid->size && longer->size == ALIGN(len, 4))
+		return !memcmp(bid.data, dso_bid->data, len) &&
+		       !memchr_inv(&longer->data[len], 0, longer->size - len);
+
+	return dso__build_id_equal(dso, &bid);
+}
+
 void dso__find_dbginfo_type(struct dso *dso)
 {
 	static const enum dso_binary_type dbginfo_types[] = {
@@ -2288,9 +2316,7 @@ void dso__find_dbginfo_type(struct dso *dso)
 	/* Maybe debug info is in the same file with the symbol table */
 	path = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
 	if (path) {
-		found = filename__has_section(path, ".debug_info") ||
-			filename__has_section(path, ".zdebug_info");
-
+		found = dso__is_debuginfo_file(dso, path);
 		dso__put_filename(dso, path, decomp);
 		if (found) {
 			dso__set_dbginfo_type(dso, dso__symtab_type(dso));
@@ -2304,9 +2330,7 @@ void dso__find_dbginfo_type(struct dso *dso)
 		if (path == NULL)
 			continue;
 
-		found = filename__has_section(path, ".debug_info") ||
-			filename__has_section(path, ".zdebug_info");
-
+		found = dso__is_debuginfo_file(dso, path);
 		dso__put_filename(dso, path, decomp);
 		if (found)
 			break;

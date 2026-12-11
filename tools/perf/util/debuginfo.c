@@ -119,11 +119,12 @@ struct debuginfo *debuginfo__from_path(const char *path)
 		return NULL;
 
 	/*
-	 * Set the build id for DSO_BINARY_TYPE__BUILDID_DEBUGINFO. Don't block
-	 * incase the path isn't for a regular file.
+	 * The search names some candidates by the build-id and checks it against
+	 * each one.  Read it under --symfs, where the search looks, and from the
+	 * given path if that gives none.
 	 */
-	assert(!dso__has_build_id(dso));
-	if (filename__read_build_id(path, &bid) > 0)
+	if (__dso__read_build_id(dso) < 0 && *symbol_conf.symfs &&
+	    filename__read_build_id(path, &bid) > 0)
 		dso__set_build_id(dso, &bid);
 
 	dinfo = debuginfo__new(dso);
