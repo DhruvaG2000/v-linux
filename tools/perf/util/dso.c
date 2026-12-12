@@ -2260,15 +2260,18 @@ int dso__read_build_id(struct dso *dso)
 /*
  * Like symsrc__init(), refuse a file built from other code than the DSO.
  * Unlike it, keep a file without a build-id: there is nothing to compare.
+ * A file with unwind tables but no .debug_info only serves the unwinder.
  */
-static bool dso__is_debuginfo_file(struct dso *dso, const char *path)
+static bool dso__is_debuginfo_file(struct dso *dso, const char *path, bool *debug_frame_only)
 {
 	const struct build_id *dso_bid = dso__bid(dso), *longer;
 	struct build_id bid = { .size = 0, };
 	size_t len;
 
-	if (!filename__has_section(path, ".debug_info") &&
-	    !filename__has_section(path, ".zdebug_info"))
+	*debug_frame_only = !filename__has_section(path, ".debug_info") &&
+			    !filename__has_section(path, ".zdebug_info");
+	if (*debug_frame_only && !filename__has_section(path, ".debug_frame") &&
+	    !filename__has_section(path, ".zdebug_frame"))
 		return false;
 
 	if (!dso__has_build_id(dso) || symbol_conf.ignore_vmlinux_buildid ||
@@ -2299,9 +2302,10 @@ void dso__find_dbginfo_type(struct dso *dso)
 		DSO_BINARY_TYPE__DEBUGLINK,
 		DSO_BINARY_TYPE__NOT_FOUND,
 	};
+	enum dso_binary_type debug_frame_type = DSO_BINARY_TYPE__NOT_FOUND;
 	const enum dso_binary_type *type;
 	char *path;
-	bool found, decomp = false;
+	bool found, debug_frame_only, decomp = false;
 
 	if (dso__dbginfo_type(dso) != DSO_BINARY_TYPE__NOT_FOUND)
 		return;
@@ -2316,12 +2320,14 @@ void dso__find_dbginfo_type(struct dso *dso)
 	/* Maybe debug info is in the same file with the symbol table */
 	path = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
 	if (path) {
-		found = dso__is_debuginfo_file(dso, path);
+		found = dso__is_debuginfo_file(dso, path, &debug_frame_only);
 		dso__put_filename(dso, path, decomp);
-		if (found) {
+		if (found && !debug_frame_only) {
 			dso__set_dbginfo_type(dso, dso__symtab_type(dso));
 			return;
 		}
+		if (found)
+			debug_frame_type = dso__symtab_type(dso);
 	}
 
 	/* Otherwise check distro debug locations */
@@ -2330,11 +2336,19 @@ void dso__find_dbginfo_type(struct dso *dso)
 		if (path == NULL)
 			continue;
 
-		found = dso__is_debuginfo_file(dso, path);
+		found = dso__is_debuginfo_file(dso, path, &debug_frame_only);
 		dso__put_filename(dso, path, decomp);
-		if (found)
+		if (found && !debug_frame_only)
 			break;
+		if (found && debug_frame_type == DSO_BINARY_TYPE__NOT_FOUND)
+			debug_frame_type = *type;
 	}
 
+	/* A file with only unwind tables mustn't hide a later one with .debug_info. */
+	if (*type == DSO_BINARY_TYPE__NOT_FOUND &&
+	    debug_frame_type != DSO_BINARY_TYPE__NOT_FOUND) {
+		dso__set_dbginfo_debug_frame_only(dso);
+		type = &debug_frame_type;
+	}
 	dso__set_dbginfo_type(dso, *type);
 }

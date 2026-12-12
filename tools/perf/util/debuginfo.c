@@ -98,6 +98,9 @@ struct debuginfo *debuginfo__new(struct dso *dso)
 	bool decomp = false;
 
 	dso__find_dbginfo_type(dso);
+	/* Unwind tables alone are no debug info: let perf probe fall back to symbols. */
+	if (dso__dbginfo_debug_frame_only(dso))
+		return NULL;
 	path = dso__get_filename(dso, "", &decomp, dso__dbginfo_type(dso));
 	if (path == NULL)
 		return NULL;
