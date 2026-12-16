@@ -1,0 +1,100 @@
+From 910216c90531bbc373de38aede0c9b4d11585e10 Mon Sep 17 00:00:00 2001
+From: Dhruva Gole <goledhruva@gmail.com>
+Date: Wed, 16 Dec 2026 20:49:04 +0530
+Subject: [PATCH v4 0/6] perf unwind: Skip symbol lookup for map-only callers
+
+Abstract
+********
+
+Skip symbol lookup when perf only needs to know which binaries are
+on the stack, without losing libdw's separate debug-file lookup.
+
+Summary
+*******
+
+Since v6.17, build-id marking at the end of perf record walks sampled
+callchains. On arm64, even frame-pointer callchains use a short DWARF
+unwind to recover the leaf function's caller. Matthew Wood reported
+that demangling a C++ symbol in this path left perf record unable to
+finish writing perf.data after the workload exited.
+
+V3 reused part of the symbol loader because skipping symbol lookup
+also meant losing two things the loader found: separate debug files
+and build-ids. Following Namhyung's review [0], v4 uses perf's existing
+debug-info search for libdw instead.
+
+That search was not yet a drop-in replacement. It missed perf's
+build-id cache, and adding the cache paths did not help if the
+one-time search ran before the build-id was known. Even when it found
+a file, it could pick a stale one or overlook a usable file with
+only .debug_frame. Patches 1–4 close those gaps without letting
+unwind-only files hide full debug info from annotate or probe.
+
+Patch 5 lets libdw find separate debug files without loading
+symbols and prevents that lookup from hanging on a named pipe.
+Patch 6 can then skip symbol lookup when only mappings are needed.
+
+Limitations
+***********
+
+The opt-in libunwind backend keeps its .gnu_debuglink fallback. With
+symbols disabled, it can miss callers when unwind tables are only in
+a separate file found by build-id.
+
+Changelog
+*********
+
+Changes since v3:
+- Following Namhyung's review [0], replace dso__load_symsrc() with
+  dso__find_dbginfo_type() for libdw.
+- Patches 1-5 let libdw find separate unwind tables when patch 6
+  skips symbols. Without those tables, unwinding can stop at a
+  library and build-id marking can miss binaries higher up the stack.
+- Keep Matthew's optional symbol lookup in patch 6.
+- Link:
+https://lore.kernel.org/r/20261030193237.1440673-1-thepacketgeek@gmail.com
+
+
+Changes since v2:
+- V3 reused the symbol loader's file search, kept the build-id reader
+  in perf inject and added a comparison of unwinds with and without
+  symbols.
+- Link:
+https://lore.kernel.org/r/20261017000158.1178269-1-thepacketgeek@gmail.com
+
+Changes since v1:
+- V2 reworked the approach based on review feedback.
+- Link:
+https://lore.kernel.org/r/20261014151326.4142140-1-thepacketgeek@gmail.com
+
+[0] https://lore.kernel.org/r/au18AJ94dUsE5PaQ@google.com
+
+Dhruva Gole (5):
+  perf dso: Look for debug info in perf's build-id cache
+  perf dso: Read a missing build-id before looking for debug info
+  perf dso: Check the build-id of debug info candidates
+  perf dso: Fall back to a debug file that only has .debug_frame
+  perf unwind: Find separate debug info without loading symbols
+
+Matthew Wood (1):
+  perf unwind: Don't look up symbols when the caller doesn't want them
+
+ tools/perf/builtin-inject.c                   |  31 +----
+ tools/perf/tests/dwarf-unwind.c               |  51 +++++++-
+ .../util/arm64-frame-pointer-unwind-support.c |   4 +-
+ tools/perf/util/debuginfo.c                   |  13 +-
+ tools/perf/util/dso.c                         | 120 ++++++++++++++++--
+ tools/perf/util/dso.h                         |  24 ++++
+ tools/perf/util/machine.c                     |   7 +-
+ tools/perf/util/unwind-libdw.c                |  44 +++++--
+ tools/perf/util/unwind-libdw.h                |   1 +
+ tools/perf/util/unwind-libunwind.c            |  15 ++-
+ tools/perf/util/unwind.c                      |   7 +-
+ tools/perf/util/unwind.h                      |   8 +-
+ 12 files changed, 253 insertions(+), 72 deletions(-)
+
+
+base-commit: 9e74372f2d5d53703018ea93805f0f3315399193
+-- 
+2.53.1-Meta
+

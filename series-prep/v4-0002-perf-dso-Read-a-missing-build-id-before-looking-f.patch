@@ -1,0 +1,139 @@
+From b4a359b00ddcba5be3a2883e13b69d141197f987 Mon Sep 17 00:00:00 2001
+From: Dhruva Gole <goledhruva@gmail.com>
+Date: Thu, 10 Dec 2026 10:14:16 -0800
+Subject: [PATCH v4 2/6] perf dso: Read a missing build-id before looking for
+ debug info
+
+Loading symbols already reads a missing build-id from the binary
+under --symfs. When libdw searches for debug info without loading
+symbols, it loses that earlier read.
+
+If perf.data has no build-id for the DSO, the search skips perf's
+build-id cache and the system build-id debug directory. The result
+is cached, so reading the build-id later cannot recover a skipped
+file. The search needs the build-id from the same filesystem root
+before it runs for the first time.
+
+The search already holds the lock for shared DSOs. It needs
+__dso__read_build_id() so it can read the build-id without taking
+the lock again.
+
+Signed-off-by: Dhruva Gole <goledhruva@gmail.com>
+---
+ tools/perf/builtin-inject.c | 25 ----------------------
+ tools/perf/util/dso.c       | 42 +++++++++++++++++++++++++++++++++++++
+ tools/perf/util/dso.h       |  2 ++
+ 3 files changed, 44 insertions(+), 25 deletions(-)
+
+diff --git a/tools/perf/builtin-inject.c b/tools/perf/builtin-inject.c
+index ce7562fc788c..1033a985a138 100644
+--- a/tools/perf/builtin-inject.c
++++ b/tools/perf/builtin-inject.c
+@@ -892,31 +892,6 @@ static int perf_event__repipe_tracing_data(const struct perf_tool *tool,
+ }
+ #endif
+ 
+-static int dso__read_build_id(struct dso *dso)
+-{
+-	struct nscookie nsc;
+-	struct build_id bid = { .size = 0, };
+-
+-	if (dso__has_build_id(dso))
+-		return 0;
+-
+-	mutex_lock(dso__lock(dso));
+-	nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
+-	if (filename__read_build_id(dso__long_name(dso), &bid) > 0)
+-		dso__set_build_id(dso, &bid);
+-	else if (dso__nsinfo(dso)) {
+-		char *new_name = dso__filename_with_chroot(dso, dso__long_name(dso));
+-
+-		if (new_name && filename__read_build_id(new_name, &bid) > 0)
+-			dso__set_build_id(dso, &bid);
+-		free(new_name);
+-	}
+-	nsinfo__mountns_exit(&nsc);
+-	mutex_unlock(dso__lock(dso));
+-
+-	return dso__has_build_id(dso) ? 0 : -1;
+-}
+-
+ static struct strlist *perf_inject__parse_known_build_ids(
+ 	const char *known_build_ids_string)
+ {
+diff --git a/tools/perf/util/dso.c b/tools/perf/util/dso.c
+index 6ee3d88f5894..98415b1d3336 100644
+--- a/tools/perf/util/dso.c
++++ b/tools/perf/util/dso.c
+@@ -2218,6 +2218,45 @@ void dso__set_symsrc_filename(struct dso *dso, char *val)
+ 	dso__set_a2l_fails(dso, 0);
+ }
+ 
++/* Caller must hold dso__lock(dso) if the DSO is shared. */
++int __dso__read_build_id(struct dso *dso)
++{
++	struct nscookie nsc;
++	struct build_id bid = { .size = 0, };
++	char name[PATH_MAX];
++
++	if (dso__has_build_id(dso))
++		return 0;
++
++	__symbol__join_symfs(name, sizeof(name), dso__long_name(dso));
++	nsinfo__mountns_enter(dso__nsinfo(dso), &nsc);
++	if (filename__read_build_id(name, &bid) > 0) {
++		dso__set_build_id(dso, &bid);
++	} else if (dso__nsinfo(dso)) {
++		char *new_name = dso__filename_with_chroot(dso, name);
++
++		if (new_name && filename__read_build_id(new_name, &bid) > 0)
++			dso__set_build_id(dso, &bid);
++		free(new_name);
++	}
++	nsinfo__mountns_exit(&nsc);
++
++	return dso__has_build_id(dso) ? 0 : -1;
++}
++
++int dso__read_build_id(struct dso *dso)
++{
++	int ret;
++
++	if (dso__has_build_id(dso))
++		return 0;
++
++	mutex_lock(dso__lock(dso));
++	ret = __dso__read_build_id(dso);
++	mutex_unlock(dso__lock(dso));
++	return ret;
++}
++
+ void dso__find_dbginfo_type(struct dso *dso)
+ {
+ 	static const enum dso_binary_type dbginfo_types[] = {
+@@ -2243,6 +2282,9 @@ void dso__find_dbginfo_type(struct dso *dso)
+ 		return;
+ 	dso__set_debuginfo_searched(dso);
+ 
++	/* Without a build-id, the one-time search skips build-id paths. */
++	__dso__read_build_id(dso);
++
+ 	/* Maybe debug info is in the same file with the symbol table */
+ 	path = dso__get_filename(dso, "", &decomp, dso__symtab_type(dso));
+ 	if (path) {
+diff --git a/tools/perf/util/dso.h b/tools/perf/util/dso.h
+index d5f7382d4e13..2a47b6002e3d 100644
+--- a/tools/perf/util/dso.h
++++ b/tools/perf/util/dso.h
+@@ -1031,6 +1031,8 @@ static inline void dso__set_dbginfo_type(struct dso *dso, enum dso_binary_type b
+ 	RC_CHK_ACCESS(dso)->dbginfo_type = bt;
+ }
+ 
++int __dso__read_build_id(struct dso *dso);
++int dso__read_build_id(struct dso *dso);
+ void dso__find_dbginfo_type(struct dso *dso);
+ 
+ static inline bool dso__debuginfo_searched(const struct dso *dso)
+-- 
+2.53.1-Meta
+

@@ -1,0 +1,47 @@
+From eb498a93854e41d6c7f5a84eb95832a26f35d1d0 Mon Sep 17 00:00:00 2001
+From: Dhruva Gole <goledhruva@gmail.com>
+Date: Thu, 10 Dec 2026 06:15:11 -0800
+Subject: [PATCH v4 1/6] perf dso: Look for debug info in perf's build-id cache
+
+Loading symbols also searches perf's build-id cache. A separate debug
+file or a cached copy of the binary can be the only source of unwind
+information for a DSO.
+
+When a caller only needs to identify the DSOs in a callchain, libdw
+will unwind without loading symbols. Its debug info search needs to
+consider both cached files to preserve that coverage.
+
+Signed-off-by: Dhruva Gole <goledhruva@gmail.com>
+---
+ tools/perf/util/dso.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tools/perf/util/dso.c b/tools/perf/util/dso.c
+index ce98613868e7..6ee3d88f5894 100644
+--- a/tools/perf/util/dso.c
++++ b/tools/perf/util/dso.c
+@@ -2221,11 +2221,13 @@ void dso__set_symsrc_filename(struct dso *dso, char *val)
+ void dso__find_dbginfo_type(struct dso *dso)
+ {
+ 	static const enum dso_binary_type dbginfo_types[] = {
++		DSO_BINARY_TYPE__BUILD_ID_CACHE_DEBUGINFO,
+ 		DSO_BINARY_TYPE__FEDORA_DEBUGINFO,
+ 		DSO_BINARY_TYPE__UBUNTU_DEBUGINFO,
+ 		DSO_BINARY_TYPE__MIXEDUP_UBUNTU_DEBUGINFO,
+ 		DSO_BINARY_TYPE__OPENEMBEDDED_DEBUGINFO,
+ 		DSO_BINARY_TYPE__BUILDID_DEBUGINFO,
++		DSO_BINARY_TYPE__BUILD_ID_CACHE,
+ 		DSO_BINARY_TYPE__SYSTEM_PATH_DSO,
+ 		DSO_BINARY_TYPE__DEBUGLINK,
+ 		DSO_BINARY_TYPE__NOT_FOUND,
+@@ -2254,7 +2256,6 @@ void dso__find_dbginfo_type(struct dso *dso)
+ 		}
+ 	}
+ 
+-	/* Otherwise check distro debug locations */
+ 	for (type = dbginfo_types; *type != DSO_BINARY_TYPE__NOT_FOUND; type++) {
+ 		path = dso__get_filename(dso, "", &decomp, *type);
+ 		if (path == NULL)
+-- 
+2.53.1-Meta
+

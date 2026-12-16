@@ -1,0 +1,80 @@
+From c692b513446545531b7682b30a5353deba21692e Mon Sep 17 00:00:00 2001
+From: Dhruva Gole <goledhruva@gmail.com>
+Date: Thu, 10 Dec 2026 06:15:50 -0800
+Subject: [PATCH v4 5/6] perf unwind: Find separate debug info without loading
+ symbols
+
+Libdw currently relies on symbol loading to identify a separate
+debug file. If a library's unwind tables live only in such a file,
+skipping symbol loading can stop the unwind at that library and
+cause build-id marking to miss binaries higher up the callchain.
+
+Use perf's existing debug info search when symbol loading has not
+already found a file. This lets libdw keep unwinding through split
+debug files when the caller only needs mappings, not function names.
+
+The search can retry a missing path under the recorded process's root.
+If that path names a pipe, opening it to inspect the file can block
+waiting for a writer while perf holds the DSO lock. That risk already
+exists for callers of the lookup; using it from libdw brings it into
+the unwind path used by build-id marking. Reject non-regular files
+after resolving the fallback path, before trying to open them.
+
+Signed-off-by: Dhruva Gole <goledhruva@gmail.com>
+---
+ tools/perf/util/dso.c          |  4 ++++
+ tools/perf/util/unwind-libdw.c | 21 ++++++++++++++++-----
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/tools/perf/util/dso.c b/tools/perf/util/dso.c
+index bf0e96c23cac..9103edb2e206 100644
+--- a/tools/perf/util/dso.c
++++ b/tools/perf/util/dso.c
+@@ -624,6 +624,10 @@ char *dso__get_filename(struct dso *dso, const char *root_dir, bool *decomp,
+ 
+ 		free(name);
+ 		name = new_name;
++
++		/* Opening a FIFO could hang perf with the DSO lock held. */
++		if (!is_regular_file(name))
++			goto out;
+ 	}
+ 
+ 	if (dso__needs_decompress(dso)) {
+diff --git a/tools/perf/util/unwind-libdw.c b/tools/perf/util/unwind-libdw.c
+index d49901b1571e..f9328dbf9da0 100644
+--- a/tools/perf/util/unwind-libdw.c
++++ b/tools/perf/util/unwind-libdw.c
+@@ -42,13 +42,24 @@ static int __find_debuginfo(Dwfl_Module *mod __maybe_unused, void **userdata,
+ 			    const char *file_name, const char *debuglink_file __maybe_unused,
+ 			    GElf_Word debuglink_crc __maybe_unused, char **debuginfo_file_name)
+ {
+-	const struct dso *dso = *userdata;
++	struct dso *dso = *userdata;
++	const char *debuginfo;
++	char *path = NULL;
++	bool decomp = false;
+ 
+ 	assert(dso);
+-	mutex_lock(dso__lock((struct dso *)dso));
+-	if (dso__symsrc_filename(dso) && strcmp(file_name, dso__symsrc_filename(dso)))
+-		*debuginfo_file_name = strdup(dso__symsrc_filename(dso));
+-	mutex_unlock(dso__lock((struct dso *)dso));
++	mutex_lock(dso__lock(dso));
++	debuginfo = dso__symsrc_filename(dso);
++	/* Unwind tables may be needed before symbol loading picks a file. */
++	if (!debuginfo) {
++		dso__find_dbginfo_type(dso);
++		path = dso__get_filename(dso, "", &decomp, dso__dbginfo_type(dso));
++		debuginfo = path;
++	}
++	if (debuginfo && strcmp(file_name, debuginfo))
++		*debuginfo_file_name = strdup(debuginfo);
++	dso__put_filename(dso, path, decomp);
++	mutex_unlock(dso__lock(dso));
+ 	return -1;
+ }
+ 
+-- 
+2.53.1-Meta
+
